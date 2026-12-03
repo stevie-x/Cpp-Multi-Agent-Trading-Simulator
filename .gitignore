@@ -21,3 +21,4 @@ data/*.png
 .vscode/
 /main
 trading-server-x86*
+profile.txt
