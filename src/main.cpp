@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <numeric>
 #include <unordered_map>
+#include <filesystem>
+#include <cstdlib>
 
 #include "orderbook.hpp"
 #include "matching_engine.hpp"
@@ -24,9 +26,9 @@ using ns    = std::chrono::nanoseconds;
 
 static std::vector<std::unique_ptr<Bot>> makeBots() {
     std::vector<std::unique_ptr<Bot>> bots;
-    bots.push_back(std::make_unique<RandomBot>("BotA"));
-    bots.push_back(std::make_unique<RandomBot>("BotB"));
-    bots.push_back(std::make_unique<RandomBot>("BotC"));
+    bots.push_back(std::make_unique<RandomBot>("BotA", 10, 1001));
+    bots.push_back(std::make_unique<RandomBot>("BotB", 10, 1002));
+    bots.push_back(std::make_unique<RandomBot>("BotC", 10, 1003));
     bots.push_back(std::make_unique<MomentumBot>("MomBot1",  6));  // even window
     bots.push_back(std::make_unique<MomentumBot>("MomBot2", 10));
     bots.push_back(std::make_unique<RSIBot>("RSIBot1", 14, 30.0, 70.0));
@@ -54,13 +56,13 @@ static void printPnL(const std::string& label,
     std::cout << "║ Last price: $" << std::setw(10) << lastPrice
               << "                              ║\n";
     std::cout <<   "╠══════════════════════════════════════════════════════╣\n";
-    std::cout <<   "║  Bot          Cash($)      Pos    RealizedPnL($)    ║\n";
+    std::cout <<   "║  Bot          Cash($)      Pos      TotalPnL($)    ║\n";
     std::cout <<   "╠══════════════════════════════════════════════════════╣\n";
     for (const auto& bot : bots) {
         std::cout << "║  " << std::left  << std::setw(12) << bot->name
                   << std::right << std::setw(11) << bot->cash
                   << std::setw(6)  << bot->position
-                  << std::setw(16) << bot->realizedPnl
+                  << std::setw(16) << bot->pnl(lastPrice)
                   << "    ║\n";
     }
     std::cout << "╚══════════════════════════════════════════════════════╝\n";
@@ -166,11 +168,14 @@ static long long runSingleThreaded(const std::string& name,
     return us;
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
 
-    constexpr int LIMIT = 500;
+    // Usage: ./trading_sim [ticks]   (default 500; use >= 100000 for meaningful latency numbers)
+    int LIMIT = 500;
+    if (argc > 1) LIMIT = std::max(1, std::atoi(argv[1]));
+    std::filesystem::create_directories("data");   // logger would otherwise silently drop output
 
     std::cout << "\n╔══════════════════════════════════════════════════════╗\n";
     std::cout <<   "║     C++ Multi-Agent Trading Simulator                ║\n";
@@ -218,10 +223,10 @@ int main() {
     std::cout << "║  BTC  single: " << std::setw(8) << stBtc
               << " µs   multi: "    << std::setw(8) << mtBtc << " µs      ║\n";
     std::cout <<   "╠══════════════════════════════════════════════════════╣\n";
-    std::cout <<   "║  Pipeline : Feed→Bots→Matcher  (SPSC, zero mutex)   ║\n";
-    std::cout <<   "║  Bot pool : each bot runs concurrently (ThreadPool)  ║\n";
-    std::cout <<   "║  Logger   : async Thread 4, never blocks matcher     ║\n";
-    std::cout <<   "║  Padding  : alignas(64) stats, no false sharing      ║\n";
+    std::cout <<   "║  Pipeline : Feed→Bots→Matcher  (SPSC hand-off)       ║\n";
+    std::cout <<   "║  Bot pool : per-tick fan-out (mutex+condvar pool)    ║\n";
+    std::cout <<   "║  Logger   : async thread, spins if its queue fills   ║\n";
+    std::cout <<   "║  Stats    : alignas(64) counters per stage           ║\n";
     std::cout <<   "╚══════════════════════════════════════════════════════╝\n";
 
     return 0;

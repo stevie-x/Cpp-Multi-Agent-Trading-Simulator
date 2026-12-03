@@ -1,94 +1,99 @@
 #pragma once
-#include <vector>
 #include <algorithm>
+#include <memory>
+#include <vector>
 #include "order.hpp"
 #include "ring_buffer.hpp"
 #include "orderbook_base.hpp"
 
-// FlatOrderBook — sorted std::vector of price levels, RingBuffer per level.
+// FlatOrderBook - sorted std::vector of price levels.
 //
-// vs LimitOrderBook (std::map):
-//   std::map = red-black tree, each node is a separate heap allocation.
-//   Every insert/lookup chases pointers across memory → cache misses.
-//   std::vector = contiguous memory, all levels in one allocation.
-//   CPU prefetcher works effectively; binary search gives O(log N) with
-//   much lower constants at realistic price-level counts (<200 levels).
-//
-// RingBuffer replaces std::deque — see ring_buffer.hpp for design notes.
-// IMPORTANT: std::deque::push_back() can invalidate pointers stored in
-// orderIndex. RingBuffer nodes never move after insertion — safe for
-// pointer storage.
-//
-// asks stored in ASCENDING order (front = best ask, lowest price).
-// bids stored in DESCENDING order (back = best bid, highest price).
-// Both use pop_back() for O(1) best-level removal.
-//
-// orderIndex and cancelOrder() inherited from OrderBookBase.
-
+// FIXES vs the previous version
+//  1. Pointer stability. Levels used to embed the 64-slot ring BY VALUE, so every
+//     vector insert / reallocation MOVED the rings and left orderIndex pointing at
+//     dead memory (cancel then wrote through a stale pointer). Each level now owns
+//     its ring through a unique_ptr: the vector only shuffles 16-byte
+//     {price, pointer} entries and the orders themselves never move.
+//  2. Sorting. Both sides keep the BEST level at the BACK of the vector
+//        bids ascending  (back = highest bid)
+//        asks descending (back = lowest ask)
+//     so removing the best level is a true O(1) pop_back and new orders - which
+//     cluster near the touch - insert near the end (short memmove). The old
+//     removeBestAsk() called std::sort despite a comment saying O(1).
+//  3. Emptied rings are recycled through a spare list, so steady state does not
+//     allocate per level.
 struct PriceLevel {
-    double                    price;
-    RingBuffer<Order, 64>     orders;
+    double price;
+    std::unique_ptr<RingBuffer<Order, 64>> orders;
 };
 
 class FlatOrderBook : public OrderBookBase {
 public:
-    // asks: ascending — front() = lowest ask = best ask
-    std::vector<PriceLevel> asks;
-    // bids: descending — back() = highest bid = best bid
-    std::vector<PriceLevel> bids;
+    using OrderQueue = RingBuffer<Order, 64>;
 
-    void addOrder(const Order& order) {
-        if (order.side == Side::BUY) {
-            auto& level = findOrInsertBid(order.price);
-            level.orders.push_back(order);
-            orderIndex[order.id] = level.orders.back_ptr();
-        } else {
-            auto& level = findOrInsertAsk(order.price);
-            level.orders.push_back(order);
-            orderIndex[order.id] = level.orders.back_ptr();
-        }
+    std::vector<PriceLevel> asks;   // descending, back() = best ask
+    std::vector<PriceLevel> bids;   // ascending,  back() = best bid
+
+    bool addOrder(const Order& o) {
+        if (o.side == Side::BUY)
+            return addTo(bids, o, [](const PriceLevel& l, double p) { return l.price < p; });
+        return addTo(asks, o, [](const PriceLevel& l, double p) { return l.price > p; });
     }
 
+    bool hasBids() const { return !bids.empty(); }
+    bool hasAsks() const { return !asks.empty(); }
     bool bidsEmpty() const { return bids.empty(); }
     bool asksEmpty() const { return asks.empty(); }
+    double bestBidPrice() const { return bids.back().price; }
+    double bestAskPrice() const { return asks.back().price; }
+    OrderQueue& bestBidQueue() { return *bids.back().orders; }
+    OrderQueue& bestAskQueue() { return *asks.back().orders; }
+    void removeBestBid() { recycle(std::move(bids.back().orders)); bids.pop_back(); }
+    void removeBestAsk() { recycle(std::move(asks.back().orders)); asks.pop_back(); }
 
-    // Best bid = highest price = back of descending bids vector
-    PriceLevel& bestBid() { return bids.back(); }
-    // Best ask = lowest price = front of ascending asks vector
-    PriceLevel& bestAsk() { return asks.front(); }
+    void pruneCancelled() { pruneSide(bids); pruneSide(asks); }
 
-    // O(1) removal — pop_back() on a vector is O(1), no element shifting
-    void removeBestBid() { bids.pop_back(); }
-
-    // O(1) removal — swap front with back then pop_back.
-    // We can do this because after the best ask is exhausted there are no
-    // resting orders at that price — order of remaining levels doesn't change
-    // relative to each other.
-    void removeBestAsk() {
-        if (asks.size() == 1) { asks.pop_back(); return; }
-        asks.front() = std::move(asks.back());
-        asks.pop_back();
-        // Re-sort after swap to maintain ascending order
-        std::sort(asks.begin(), asks.end(),
-            [](const PriceLevel& a, const PriceLevel& b){ return a.price < b.price; });
+    double imbalance(int levels = 5) const {
+        double b = 0.0, a = 0.0; int n = 0;
+        for (auto it = bids.rbegin(); it != bids.rend() && n < levels; ++it, ++n)
+            for (const auto& o : *it->orders) b += o.quantity;
+        n = 0;
+        for (auto it = asks.rbegin(); it != asks.rend() && n < levels; ++it, ++n)
+            for (const auto& o : *it->orders) a += o.quantity;
+        return (b + a) > 0.0 ? (b - a) / (b + a) : 0.0;
     }
 
 private:
-    // Find existing level or insert new one, maintaining ascending order.
-    PriceLevel& findOrInsertAsk(double price) {
-        auto it = std::lower_bound(asks.begin(), asks.end(), price,
-            [](const PriceLevel& lvl, double p){ return lvl.price < p; });
-        if (it != asks.end() && it->price == price) return *it;
-        it = asks.insert(it, PriceLevel{price, {}});
-        return *it;
+    std::vector<std::unique_ptr<OrderQueue>> spare_;
+
+    std::unique_ptr<OrderQueue> acquireQueue() {
+        if (!spare_.empty()) { auto q = std::move(spare_.back()); spare_.pop_back(); return q; }
+        return std::make_unique<OrderQueue>();
+    }
+    void recycle(std::unique_ptr<OrderQueue> q) { q->clear(); spare_.push_back(std::move(q)); }
+
+    template <class Cmp>
+    bool addTo(std::vector<PriceLevel>& side, const Order& o, Cmp cmp) {
+        auto it = std::lower_bound(side.begin(), side.end(), o.price, cmp);
+        bool created = false;
+        if (it == side.end() || it->price != o.price) {
+            it = side.insert(it, PriceLevel{o.price, acquireQueue()});
+            created = true;
+        }
+        if (!it->orders->push_back(o)) {          // level full
+            if (created) { recycle(std::move(it->orders)); side.erase(it); }
+            return false;
+        }
+        orderIndex[o.id] = it->orders->back_ptr();
+        return true;
     }
 
-    // Find existing level or insert new one, maintaining descending order.
-    PriceLevel& findOrInsertBid(double price) {
-        auto it = std::lower_bound(bids.begin(), bids.end(), price,
-            [](const PriceLevel& lvl, double p){ return lvl.price > p; });
-        if (it != bids.end() && it->price == price) return *it;
-        it = bids.insert(it, PriceLevel{price, {}});
-        return *it;
+    void pruneSide(std::vector<PriceLevel>& side) {
+        while (!side.empty()) {
+            auto& q = *side.back().orders;
+            while (!q.empty() && q.front().quantity == 0) q.pop_front();
+            if (q.empty()) { recycle(std::move(side.back().orders)); side.pop_back(); }
+            else break;
+        }
     }
 };

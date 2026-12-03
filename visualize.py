@@ -30,17 +30,6 @@ eth_prices  = pd.read_csv("data/price_log_ETH.csv")
 btc_prices  = pd.read_csv("data/price_log_BTC.csv")
 
 # ── Derived metrics ───────────────────────────────────────────────────────────
-def bot_pnl(trades, prices):
-    """Compute rough cumulative P&L proxy per bot from trade log."""
-    last_price = prices["price"].iloc[-1]
-    pnl = {}
-    for bot in trades["buyer"].unique():
-        bought = trades[trades["buyer"] == bot]["quantity"].sum()
-        sold   = trades[trades["seller"] == bot]["quantity"].sum()
-        net    = bought - sold
-        pnl[bot] = net * last_price * 0.001  # rough proxy
-    return pnl
-
 def trade_count_per_bot(trades):
     buyers  = trades["buyer"].value_counts()
     sellers = trades["seller"].value_counts()
@@ -150,7 +139,7 @@ print(f"  BTC avg fill: ${btc_trades['price'].mean():.2f}  "
       f"min: ${btc_trades['price'].min():.2f}  "
       f"max: ${btc_trades['price'].max():.2f}")
 
-plt.savefig("data/dashboard.png", dpi=150, bbox_inches="tight",
+plt.savefig("data/performance_dashboard.png", dpi=150, bbox_inches="tight",
             facecolor=fig.get_facecolor())
-print("\n  Saved: data/dashboard.png\n")
+print("\n  Saved: data/performance_dashboard.png\n")
 plt.show()

@@ -7,12 +7,15 @@
 #include <functional>
 #include <future>
 #include <atomic>
+#include <algorithm>
 
 class ThreadPool {
 public:
-    ThreadPool(size_t numThreads = std::thread::hardware_concurrency())
+    // FIX: hardware_concurrency() may return 0 -> a pool with no workers would
+    // make every future.wait() hang forever. Always create at least one worker.
+    explicit ThreadPool(size_t numThreads = std::max<size_t>(1, std::thread::hardware_concurrency()))
         : stop_(false) {
-        for (size_t i = 0; i < numThreads; ++i) {
+        for (size_t i = 0; i < std::max<size_t>(1, numThreads); ++i) {   // never zero workers
             workers_.emplace_back([this] {
                 while (true) {
                     std::function<void()> task;

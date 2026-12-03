@@ -57,7 +57,8 @@ private:
 
         // FIX 16: proportional offset — 5 basis points (0.05% of current price).
         // At ETH $2400: offset = $1.20  (was fixed $1.00 — close but inconsistent)
-        // At BTC $65000: offset = $32.50 (was fixed $1.00 — essentially market order)
+        // At BTC $65000: offset = $32.50 (was fixed $1.00 — essentially behaves like a market order)
+        // so the bot behaves consistently whether it's trading ETH or BTC.
         const double offset = price * 0.0005;
 
         if (shouldBuy() && position < maxPosition)

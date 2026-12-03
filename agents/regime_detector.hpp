@@ -43,11 +43,16 @@ public:
         for (double r : rets) var += (r - mean) * (r - mean);
         lastVol = std::sqrt(var / rets.size());
 
+        // FIX: standard lag-1 sample autocorrelation = sum(cross-products) / sum(squares).
+        // The old code divided the cross-product sum by (n-1) but the variance by n,
+        // biasing the estimate, and its 1e-12 guard compared a sum of squares of
+        // ~1e-4-sized returns (~1e-7) against a constant chosen for variances.
+        // CAUTION: with a 20-return window the standard error of this estimate is
+        // about 0.22, so the 0.15 threshold classifies mostly noise.
         double cov = 0.0;
         for (size_t i = 1; i < rets.size(); ++i)
             cov += (rets[i] - mean) * (rets[i - 1] - mean);
-        cov /= (rets.size() - 1);
-        lastAcf = (var > 1e-12) ? cov / (var / rets.size()) : 0.0;
+        lastAcf = (var > 1e-18) ? cov / var : 0.0;
 
         if      (lastAcf >  acfThresh) currentRegime = Regime::TRENDING;
         else if (lastAcf < -acfThresh) currentRegime = Regime::MEAN_REVERT;

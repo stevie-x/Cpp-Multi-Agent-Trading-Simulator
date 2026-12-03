@@ -1,102 +1,96 @@
 #pragma once
-#include <string>
+#include <cmath>
 #include <fstream>
 #include <sstream>
+#include <string>
 
-// MarketTick — one row of OHLCV market data.
-// Currently uses close price only. timestamp, open, high, low, volume
-// are available for future volatility / ATR calculations.
+// One row of OHLCV data. qty/bidVol/askVol are filled only by the live
+// WebSocket feed (trade size and top-of-book volumes); CSV rows leave them 0.
 struct MarketTick {
-    long long timestamp;
-    double    open;
-    double    high;
-    double    low;
-    double    price;   // close price
-    double    volume;
+    long long timestamp = 0;
+    double    open      = 0.0;
+    double    high      = 0.0;
+    double    low       = 0.0;
+    double    price     = 0.0;   // close price
+    double    volume    = 0.0;
+    double    qty       = 0.0;
+    double    bidVol    = 0.0;
+    double    askVol    = 0.0;
+
+    double imbalance() const {
+        double t = bidVol + askVol;
+        return t > 0.0 ? (bidVol - askVol) / t : 0.0;
+    }
 };
 
-// MarketData — streaming CSV iterator.
+// MarketData - streaming CSV iterator, O(1) memory.
 //
-// FIX 19: no longer loads the entire CSV into RAM upfront.
-//   Old: std::vector<MarketTick> ticks — all ~100k rows read into memory
-//        before tick 1 runs. 6MB ETH file = ~100k rows all in RAM.
-//        Couldn't handle live/streaming data at all.
-//   New: file stays open, one line parsed per next() call.
-//        Memory usage is O(1) regardless of file size.
-//        Interview answer to "how would you go live?":
-//        replace ifstream with a socket reader — same iterator interface,
-//        zero changes to the simulation loop.
-//
-// The ring_buffer.hpp producer-thread pattern slots in here naturally:
-//   Thread 1 reads from socket → pushes MarketTick to RingBuffer
-//   Thread 2 (sim loop) calls next() → pops from RingBuffer
-// This class is the file-backed version of that same interface.
-
+// FIXES: the old reader called std::stoll/stod without protection, so a blank
+// line, a trailing "\n\n", a short row or a header in the middle of the file
+// threw an uncaught exception and killed the run. Lines that do not parse
+// (headers, blanks, garbage, non-positive prices) are now skipped and counted.
+// hasNext() really means "a valid tick is available" (one-row lookahead).
 class MarketData {
 public:
     MarketData() = default;
-    ~MarketData() { if (file_.is_open()) file_.close(); }
 
-    // loadCSV — opens file and positions at first data row.
-    // Returns false if file cannot be opened.
     bool loadCSV(const std::string& filename) {
+        if (file_.is_open()) file_.close();
+        file_.clear();
         file_.open(filename);
-        if (!file_.is_open()) return false;
-        // Skip header row if present
-        // Detect by checking if first field parses as a number
-        std::string firstLine;
-        if (std::getline(file_, firstLine)) {
-            std::stringstream ss(firstLine);
-            std::string token;
-            std::getline(ss, token, ',');
-            try {
-                std::stoll(token);
-                // It's a number — this is data, not a header.
-                // Push back by re-opening and seeking, or store and use next tick.
-                pending_     = parseLine(firstLine);
-                hasPending_  = true;
-            } catch (...) {
-                // It's a header row — skip it, read normally from here
-                hasPending_ = false;
-            }
-        }
-        return true;
+        hasPending_ = false;
+        skipped_    = 0;
+        return file_.is_open();
     }
 
     bool hasNext() {
         if (hasPending_) return true;
-        return file_.is_open() && file_.peek() != EOF;
+        std::string line;
+        while (file_.is_open() && std::getline(file_, line)) {
+            if (parseLine(line, pending_)) { hasPending_ = true; return true; }
+            ++skipped_;
+        }
+        return false;
     }
 
+    // Returns a zeroed tick if called when hasNext() is false.
     MarketTick next() {
-        if (hasPending_) {
-            hasPending_ = false;
-            return pending_;
-        }
-        std::string line;
-        std::getline(file_, line);
-        return parseLine(line);
+        if (!hasNext()) return MarketTick{};
+        hasPending_ = false;
+        return pending_;
     }
+
+    // Rows skipped as unparsable (a header row counts as one).
+    size_t skippedLines() const { return skipped_; }
 
 private:
     std::ifstream file_;
     bool          hasPending_ = false;
     MarketTick    pending_{};
+    size_t        skipped_    = 0;
 
-    static MarketTick parseLine(const std::string& line) {
-        std::stringstream ss(line);
-        std::string token;
-        MarketTick tick{};
-
-        // Column order: timestamp, open, high, low, close, volume
-        std::getline(ss, token, ','); tick.timestamp = std::stoll(token);
-        std::getline(ss, token, ','); tick.open      = std::stod(token);
-        std::getline(ss, token, ','); tick.high      = std::stod(token);
-        std::getline(ss, token, ','); tick.low       = std::stod(token);
-        std::getline(ss, token, ','); tick.price     = std::stod(token);  // close
-        if (std::getline(ss, token, ',')) {
-            try { tick.volume = std::stod(token); } catch (...) { tick.volume = 0.0; }
+    // Column order: timestamp, open, high, low, close, volume
+    static bool parseLine(const std::string& line, MarketTick& t) {
+        try {
+            std::stringstream ss(line);
+            std::string tok;
+            MarketTick x{};
+            auto field = [&](auto&& store) -> bool {
+                if (!std::getline(ss, tok, ',')) return false;
+                store(tok);
+                return true;
+            };
+            if (!field([&](const std::string& v) { x.timestamp = std::stoll(v); })) return false;
+            if (!field([&](const std::string& v) { x.open      = std::stod(v);  })) return false;
+            if (!field([&](const std::string& v) { x.high      = std::stod(v);  })) return false;
+            if (!field([&](const std::string& v) { x.low       = std::stod(v);  })) return false;
+            if (!field([&](const std::string& v) { x.price     = std::stod(v);  })) return false;
+            if (std::getline(ss, tok, ',')) { try { x.volume = std::stod(tok); } catch (...) {} }
+            if (!std::isfinite(x.price) || x.price <= 0.0) return false;
+            t = x;
+            return true;
+        } catch (...) {
+            return false;
         }
-        return tick;
     }
 };

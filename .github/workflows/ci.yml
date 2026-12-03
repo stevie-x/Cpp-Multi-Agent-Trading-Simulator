@@ -1,0 +1,16 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build + unit/regression/differential tests
+        run: make test
+      - name: ASan + UBSan
+        run: make test-san
+      - name: ThreadSanitizer (queues, bot fan-out, pipeline)
+        run: make tsan
+      - name: HTTP server builds
+        run: make server

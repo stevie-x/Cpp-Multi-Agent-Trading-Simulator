@@ -1,4 +1,23 @@
-main
-build/
+# build outputs
+trading_sim
+trading_sim_profile
+trading-server
+trading-server-linux
+run_tests
+run_regressions
+run_differential
+bench_book
+san_*
+tsan_*
 *.o
+*.dSYM/
+gmon.out
+# generated at run time
+data/trade_log*.csv
+data/price_log*.csv
+data/*.png
+# OS / editor
 .DS_Store
+.vscode/
+/main
+trading-server-x86*

@@ -140,9 +140,10 @@ private:
         info.path           = path;
         info.host           = host;
         info.origin         = host;
-        info.ssl_connection = LCCSCF_USE_SSL
-                            | LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK
-                            | LCCSCF_ALLOW_SELFSIGNED;
+        // FIX: certificate hostname checking and self-signed acceptance were
+        // switched OFF, which allows a man-in-the-middle to feed the bots fake
+        // prices. Use full verification (needs the system CA bundle).
+        info.ssl_connection = LCCSCF_USE_SSL;
         info.protocol       = protocols_[0].name;
         info.userdata       = state;
 

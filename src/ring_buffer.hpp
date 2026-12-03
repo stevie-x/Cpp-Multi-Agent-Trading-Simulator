@@ -11,7 +11,8 @@
 // push_back() = single array write + integer increment.
 // pop_front() = single integer increment, zero deallocation.
 //
-// Capacity 64: we never see more than 3-4 orders per level in this sim.
+// Capacity N (all N slots are usable). push_back() returns false when full -
+// callers MUST check it (see LimitOrderBook::addOrder).
 // In production: size to p99.99 queue depth.
 
 template<typename T, size_t N>
@@ -25,6 +26,8 @@ public:
         return true;
     }
 
+    void clear() { head_ = tail_ = size_ = 0; }
+
     T& front()             { return buffer_[head_]; }
     const T& front() const { return buffer_[head_]; }
 
@@ -35,7 +38,7 @@ public:
     }
 
     bool   empty() const { return size_ == 0; }
-    bool   full()  const { return size_ == N - 1; }
+    bool   full()  const { return size_ == N; }   // FIX: was N-1 (lost a slot)
     size_t size()  const { return size_; }
 
     // Stable pointer to most recently pushed element.

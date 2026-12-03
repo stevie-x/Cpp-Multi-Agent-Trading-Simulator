@@ -1,3 +1,3 @@
 #include "bot.hpp"
-// All methods are inline in bot.hpp.
-// This TU exists to anchor the vtable for Bot.
+// Bot is now an abstract interface; everything else is inline in bot.hpp.
+// This translation unit is kept so existing Makefile targets keep working.
