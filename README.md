@@ -1,5 +1,7 @@
 # C++ Multi-Agent Trading Simulator
 
+![ci](https://github.com/stevie-x/Cpp-Multi-Agent-Trading-Simulator/actions/workflows/ci.yml/badge.svg)
+
 A C++17 limit-order-book matching engine with simple trading bots, a multithreaded pipeline, and an HTTP
 order-entry service. It is a solo learning project about order-book data structures, thread hand-off
 and, above all, measuring them honestly. It is **not** a production exchange: it is in-memory, has no

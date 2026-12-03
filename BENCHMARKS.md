@@ -8,11 +8,11 @@ is a single run, it says so. Nothing here is an extrapolation.
 | | |
 |---|---|
 | Machine | MacBook Air, Apple M2, 8 cores |
-| OS | macOS (version: run `sw_vers -productVersion` and fill in) |
+| OS | macOS 26.5.2 |
 | Compiler | g++ (Homebrew GCC 14.2.0_1), `-std=c++17` |
 | Build flags | order book benchmark: `-O3 -DNDEBUG`; simulator and server: `-O2` |
-| Core pinning / power | none; power state: fill in (plugged in / battery) |
-| Commit | fill in: `git rev-parse --short HEAD` |
+| Core pinning / power | none; on battery |
+| Commit | b0d38af |
 
 ## 1. Order book: `std::map` levels vs sorted-vector levels
 
